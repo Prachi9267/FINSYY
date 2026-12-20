@@ -1,93 +1,231 @@
 import json
 import os
-import sqlite3
-from pathlib import Path
+import re
 
-def db_path():
-    # On Render, mount a persistent disk at /var/data and set DB_PATH=/var/data/finsyy.db.
-    return os.getenv("DB_PATH", str(Path(__file__).parent / "finsyy.db"))
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
 
 def connect():
-    conn = sqlite3.connect(db_path())
-    conn.row_factory = sqlite3.Row
-    return conn
+    database_url = os.getenv("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError("DATABASE_URL environment variable is not configured.")
+
+    return psycopg.connect(
+        database_url,
+        row_factory=dict_row,
+        connect_timeout=15,
+    )
+
+
+def normalize_merchant_key(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip().upper()
+
 
 def init_db():
     with connect() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS monthly_summary (
                 month TEXT PRIMARY KEY,
-                highest_transaction REAL NOT NULL,
+                highest_transaction DOUBLE PRECISION NOT NULL,
                 highest_category TEXT NOT NULL,
                 most_expensive_category TEXT NOT NULL,
-                most_expensive_category_amount REAL NOT NULL,
-                category_totals_json TEXT NOT NULL,
-                broad_category_totals_json TEXT NOT NULL,
-                saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                most_expensive_category_amount DOUBLE PRECISION NOT NULL,
+                category_totals JSONB NOT NULL,
+                broad_category_totals JSONB NOT NULL,
+                saved_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
 
+        # Persistent merchant rules: one saved category per normalised merchant key.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS merchant_categories (
+                merchant_key TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+
+def get_merchant_categories(as_list=False):
+    with connect() as conn:
+        rows = conn.execute("""
+            SELECT merchant_key, display_name, category, created_at, updated_at
+            FROM merchant_categories
+            ORDER BY display_name
+        """).fetchall()
+
+    if as_list:
+        return [
+            {
+                "merchant_key": row["merchant_key"],
+                "display_name": row["display_name"],
+                "category": row["category"],
+                "created_at": row["created_at"].isoformat(),
+                "updated_at": row["updated_at"].isoformat(),
+            }
+            for row in rows
+        ]
+
+    return {row["merchant_key"]: row["category"] for row in rows}
+
+
+def save_merchant_category(merchant_key, display_name, category):
+    key = normalize_merchant_key(merchant_key)
+    name = str(display_name or key).strip()
+    assigned_category = str(category or "").strip()
+
+    if not key or not assigned_category:
+        raise ValueError("Merchant key and category are required.")
+
+    with connect() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO merchant_categories (
+                merchant_key, display_name, category
+            )
+            VALUES (%s, %s, %s)
+            ON CONFLICT (merchant_key) DO UPDATE SET
+                display_name = EXCLUDED.display_name,
+                category = EXCLUDED.category,
+                updated_at = CURRENT_TIMESTAMP
+            RETURNING merchant_key, display_name, category, updated_at
+            """,
+            (key, name, assigned_category),
+        ).fetchone()
+
+    return {
+        "saved": True,
+        "merchant_key": row["merchant_key"],
+        "display_name": row["display_name"],
+        "category": row["category"],
+        "updated_at": row["updated_at"].isoformat(),
+    }
+
+
 def save_month(data, overwrite=False):
     with connect() as conn:
-        exists = conn.execute("SELECT month FROM monthly_summary WHERE month=?", (data["month"],)).fetchone()
+        exists = conn.execute(
+            "SELECT month FROM monthly_summary WHERE month = %s",
+            (data["month"],),
+        ).fetchone()
+
         if exists and not overwrite:
-            raise ValueError("A summary for this month already exists. Confirm replacement to overwrite it.")
-        conn.execute("""
+            raise ValueError(
+                "A summary for this month already exists. "
+                "Confirm replacement to overwrite it."
+            )
+
+        conn.execute(
+            """
             INSERT INTO monthly_summary (
-                month, highest_transaction, highest_category,
-                most_expensive_category, most_expensive_category_amount,
-                category_totals_json, broad_category_totals_json, saved_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(month) DO UPDATE SET
-                highest_transaction=excluded.highest_transaction,
-                highest_category=excluded.highest_category,
-                most_expensive_category=excluded.most_expensive_category,
-                most_expensive_category_amount=excluded.most_expensive_category_amount,
-                category_totals_json=excluded.category_totals_json,
-                broad_category_totals_json=excluded.broad_category_totals_json,
-                saved_at=CURRENT_TIMESTAMP
-        """, (
-            data["month"], float(data["highest_transaction"]), str(data["highest_category"]),
-            str(data["most_expensive_category"]), float(data["most_expensive_category_amount"]),
-            json.dumps(data["category_totals"]), json.dumps(data["broad_category_totals"])
-        ))
+                month,
+                highest_transaction,
+                highest_category,
+                most_expensive_category,
+                most_expensive_category_amount,
+                category_totals,
+                broad_category_totals,
+                saved_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (month) DO UPDATE SET
+                highest_transaction = EXCLUDED.highest_transaction,
+                highest_category = EXCLUDED.highest_category,
+                most_expensive_category = EXCLUDED.most_expensive_category,
+                most_expensive_category_amount =
+                    EXCLUDED.most_expensive_category_amount,
+                category_totals = EXCLUDED.category_totals,
+                broad_category_totals = EXCLUDED.broad_category_totals,
+                saved_at = CURRENT_TIMESTAMP
+            """,
+            (
+                data["month"],
+                float(data["highest_transaction"]),
+                str(data["highest_category"]),
+                str(data["most_expensive_category"]),
+                float(data["most_expensive_category_amount"]),
+                Jsonb(data["category_totals"]),
+                Jsonb(data["broad_category_totals"]),
+            ),
+        )
+
     return {"saved": True, "month": data["month"]}
+
 
 def row_to_dict(row):
     if not row:
         return None
+
+    category_totals = row["category_totals"]
+    broad_totals = row["broad_category_totals"]
+
+    if isinstance(category_totals, str):
+        category_totals = json.loads(category_totals)
+
+    if isinstance(broad_totals, str):
+        broad_totals = json.loads(broad_totals)
+
+    saved_at = row["saved_at"]
+
     return {
         "month": row["month"],
         "highest_transaction": row["highest_transaction"],
         "highest_category": row["highest_category"],
         "most_expensive_category": row["most_expensive_category"],
         "most_expensive_category_amount": row["most_expensive_category_amount"],
-        "category_totals": json.loads(row["category_totals_json"]),
-        "broad_category_totals": json.loads(row["broad_category_totals_json"]),
-        "saved_at": row["saved_at"],
+        "category_totals": category_totals,
+        "broad_category_totals": broad_totals,
+        "saved_at": saved_at.isoformat() if saved_at else None,
     }
+
 
 def get_history():
     with connect() as conn:
-        rows = conn.execute("SELECT * FROM monthly_summary ORDER BY month").fetchall()
-    return [row_to_dict(r) for r in rows]
+        rows = conn.execute("""
+            SELECT *
+            FROM monthly_summary
+            ORDER BY month
+        """).fetchall()
+
+    return [row_to_dict(row) for row in rows]
+
 
 def get_month(month):
     with connect() as conn:
-        row = conn.execute("SELECT * FROM monthly_summary WHERE month=?", (month,)).fetchone()
+        row = conn.execute(
+            """
+            SELECT *
+            FROM monthly_summary
+            WHERE month = %s
+            """,
+            (month,),
+        ).fetchone()
+
     return row_to_dict(row)
 
+
 def compare_months(month1, month2):
-    a, b = get_month(month1), get_month(month2)
+    a = get_month(month1)
+    b = get_month(month2)
+
     if not a or not b:
         return {"month1": a, "month2": b, "categories": []}
-    cats = sorted(set(a["category_totals"]) | set(b["category_totals"]))
+
+    categories = sorted(set(a["category_totals"]) | set(b["category_totals"]))
+
     return {
         "month1": month1,
         "month2": month2,
         "categories": [
-            {"category": c, "month1_amount": a["category_totals"].get(c, 0),
-             "month2_amount": b["category_totals"].get(c, 0)}
-            for c in cats
-        ]
+            {
+                "category": category,
+                "month1_amount": a["category_totals"].get(category, 0),
+                "month2_amount": b["category_totals"].get(category, 0),
+            }
+            for category in categories
+        ],
     }

@@ -1,3 +1,4 @@
+
 fastapi
 uvicorn[standard]
 pandas
@@ -5,3 +6,5 @@ openpyxl
 xlrd
 python-multipart
 python-dotenv
+psycopg[binary]
+
