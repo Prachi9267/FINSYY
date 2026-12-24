@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 
 def connect():
     database_url = os.getenv("DATABASE_URL")
+
     if not database_url:
         raise RuntimeError("DATABASE_URL environment variable is not configured.")
 
@@ -21,6 +22,31 @@ def connect():
 
 def normalize_merchant_key(value):
     return re.sub(r"\s+", " ", str(value or "")).strip().upper()
+
+
+def normalize_category_name(value):
+    category = str(value or "").strip()
+
+    if category.lower() in {"unclassified", "other"}:
+        return "Others"
+
+    return category or "Others"
+
+
+def normalize_category_totals(values):
+    if isinstance(values, str):
+        values = json.loads(values)
+
+    normalized = {}
+
+    for category, amount in (values or {}).items():
+        name = normalize_category_name(category)
+        normalized[name] = round(
+            normalized.get(name, 0.0) + float(amount or 0),
+            2,
+        )
+
+    return normalized
 
 
 def init_db():
@@ -38,7 +64,6 @@ def init_db():
             )
         """)
 
-        # Persistent merchant rules: one saved category per normalised merchant key.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS merchant_categories (
                 merchant_key TEXT PRIMARY KEY,
@@ -63,20 +88,22 @@ def get_merchant_categories(as_list=False):
             {
                 "merchant_key": row["merchant_key"],
                 "display_name": row["display_name"],
-                "category": row["category"],
+                "category": normalize_category_name(row["category"]),
                 "created_at": row["created_at"].isoformat(),
                 "updated_at": row["updated_at"].isoformat(),
             }
             for row in rows
         ]
 
-    return {row["merchant_key"]: row["category"] for row in rows}
+    return {
+        row["merchant_key"]: normalize_category_name(row["category"]) for row in rows
+    }
 
 
 def save_merchant_category(merchant_key, display_name, category):
     key = normalize_merchant_key(merchant_key)
     name = str(display_name or key).strip()
-    assigned_category = str(category or "").strip()
+    assigned_category = normalize_category_name(category)
 
     if not key or not assigned_category:
         raise ValueError("Merchant key and category are required.")
@@ -101,12 +128,14 @@ def save_merchant_category(merchant_key, display_name, category):
         "saved": True,
         "merchant_key": row["merchant_key"],
         "display_name": row["display_name"],
-        "category": row["category"],
+        "category": normalize_category_name(row["category"]),
         "updated_at": row["updated_at"].isoformat(),
     }
 
 
 def save_month(data, overwrite=False):
+    category_totals = normalize_category_totals(data["category_totals"])
+
     with connect() as conn:
         exists = conn.execute(
             "SELECT month FROM monthly_summary WHERE month = %s",
@@ -145,10 +174,10 @@ def save_month(data, overwrite=False):
             (
                 data["month"],
                 float(data["highest_transaction"]),
-                str(data["highest_category"]),
-                str(data["most_expensive_category"]),
+                normalize_category_name(data["highest_category"]),
+                normalize_category_name(data["most_expensive_category"]),
                 float(data["most_expensive_category_amount"]),
-                Jsonb(data["category_totals"]),
+                Jsonb(category_totals),
                 Jsonb(data["broad_category_totals"]),
             ),
         )
@@ -160,11 +189,9 @@ def row_to_dict(row):
     if not row:
         return None
 
-    category_totals = row["category_totals"]
-    broad_totals = row["broad_category_totals"]
+    category_totals = normalize_category_totals(row["category_totals"])
 
-    if isinstance(category_totals, str):
-        category_totals = json.loads(category_totals)
+    broad_totals = row["broad_category_totals"]
 
     if isinstance(broad_totals, str):
         broad_totals = json.loads(broad_totals)
@@ -174,8 +201,10 @@ def row_to_dict(row):
     return {
         "month": row["month"],
         "highest_transaction": row["highest_transaction"],
-        "highest_category": row["highest_category"],
-        "most_expensive_category": row["most_expensive_category"],
+        "highest_category": normalize_category_name(row["highest_category"]),
+        "most_expensive_category": normalize_category_name(
+            row["most_expensive_category"]
+        ),
         "most_expensive_category_amount": row["most_expensive_category_amount"],
         "category_totals": category_totals,
         "broad_category_totals": broad_totals,
@@ -206,6 +235,20 @@ def get_month(month):
         ).fetchone()
 
     return row_to_dict(row)
+
+
+def delete_month(month):
+    with connect() as conn:
+        row = conn.execute(
+            """
+            DELETE FROM monthly_summary
+            WHERE month = %s
+            RETURNING month
+            """,
+            (month,),
+        ).fetchone()
+
+    return row is not None
 
 
 def compare_months(month1, month2):

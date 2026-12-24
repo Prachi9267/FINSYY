@@ -1,5 +1,6 @@
 from io import BytesIO
 import re
+
 import pandas as pd
 import pdfplumber
 
@@ -13,14 +14,16 @@ RULES = [
         [
             "ELECTRICITY",
             "WATER",
-            "BILL",
             "RECHARGE",
             "AIRTEL",
-            "RENT",
             "INTERNET",
+            "BROADBAND",
             "AWS",
             "AMAZON WEB SERVICES",
             "AMAZON CLOUD",
+            "GAS BILL",
+            "MOBILE BILL",
+            "TELEPHONE BILL",
         ],
     ),
     (
@@ -28,15 +31,15 @@ RULES = [
         [
             "AMAZON PAY GROCERIES",
             "AMAZON FRESH",
-            "AMAZON OAY GROCERIES",
             "BLINKIT",
             "BIGBASKET",
             "GROCERY",
-            "MART",
+            "GROCERIES",
             "ZEPTO",
             "INSTAMART",
             "DMART",
             "ALL MART",
+            "SUPERMARKET",
         ],
     ),
     (
@@ -44,27 +47,38 @@ RULES = [
         [
             "ZOMATO",
             "SWIGGY",
-            "FOOD",
             "RESTAURANT",
             "SNACKS",
             "CAFE",
             "DHABA",
             "KITCHEN",
             "HALDI RAM",
+            "HALDIRAM",
             "JUMBOKING",
+            "DOMINOS",
+            "DOMINO'S",
+            "PIZZA HUT",
+            "MCDONALDS",
+            "MCDONALD'S",
+            "BURGER KING",
+            "KFC",
+            "STARBUCKS",
         ],
     ),
     (
         "Travel & Fuel",
         [
-            "DMRC",
             "UBER",
             "OLA",
-            "CAB",
             "PETROL",
             "FUEL",
             "TRAVEL",
             "RAPIDO",
+            "IRCTC",
+            "INDIAN RAILWAYS",
+            "FASTAG",
+            "METRO",
+            "TOLL",
         ],
     ),
     (
@@ -74,14 +88,13 @@ RULES = [
             "FLIPKART",
             "MYNTRA",
             "AJIO",
-            "SHOP",
             "NYKAA",
             "H AND M",
             "HANDM",
             "TIRA BEAUTY",
             "TIRABEAUTY",
             "ZUDIO",
-            "TIRA",
+            "CLOTHING",
         ],
     ),
     (
@@ -91,6 +104,10 @@ RULES = [
             "SIP",
             "MUTUAL FUND",
             "GROWW",
+            "ZERODHA",
+            "UPSTOX",
+            "ANGEL ONE",
+            "KUVERA",
         ],
     ),
     (
@@ -110,47 +127,132 @@ RULES = [
             "HEALTH",
             "MEDICALSTORE",
             "MEDICAL STORE",
+            "PHARMA",
         ],
     ),
 ]
 
+
+# More specific merchant names must be checked before broader names.
+# For example, SWIGGYINSTAMART must be checked before SWIGGY.
 MERCHANT_OVERRIDES = {
-    "DMRC": "Travel & Fuel",
+    # Groceries
+    "SWIGGYINSTAMART": "Groceries",
+    "AMAZON PAY GROCERIES": "Groceries",
+    "AMAZON FRESH": "Groceries",
     "BLINKIT": "Groceries",
-    "TIRABEAUTY": "Online Shopping",
-    "TIRA BEAUTY": "Online Shopping",
-    "ZOMATO": "Food & Dining",
-    "SWIGGY": "Food & Dining",
-    "ZEPTO": "Groceries",
     "BIGBASKET": "Groceries",
     "INSTAMART": "Groceries",
+    "ZEPTO": "Groceries",
+    "DMART": "Groceries",
+    # Food & Dining
+    "ZOMATO": "Food & Dining",
+    "SWIGGY": "Food & Dining",
+    # Travel & Fuel
+    "DELHI METRO RAIL": "Travel & Fuel",
+    "DMRC": "Travel & Fuel",
+    "UBER": "Travel & Fuel",
+    "OLA": "Travel & Fuel",
+    "RAPIDO": "Travel & Fuel",
+    # Online Shopping
+    "TIRA BEAUTY": "Online Shopping",
+    "TIRABEAUTY": "Online Shopping",
+    "TIRA": "Online Shopping",
     "MYNTRA": "Online Shopping",
     "FLIPKART": "Online Shopping",
     "NYKAA": "Online Shopping",
     "ZUDIO": "Online Shopping",
+    "AMAZON": "Online Shopping",
 }
 
 
 # =========================================================
-# TEXT CLEANING
+# TEXT CLEANING AND NORMALIZATION
 # =========================================================
 
 
 def clean_text(value):
-    if pd.isna(value):
+    if value is None:
         return ""
+
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
 
     return re.sub(r"\s+", " ", str(value)).strip()
 
 
 def normalize_header(value):
-    if pd.isna(value):
+    if value is None:
         return ""
+
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
 
     return re.sub(r"[^a-z0-9]", "", str(value).lower())
 
 
+def normalize_category(category):
+    """
+    Normalize legacy category names and empty values.
+    """
+
+    category = clean_text(category)
+
+    if not category:
+        return "Others"
+
+    if category.lower() in {"unclassified", "other", "others"}:
+        return "Others"
+
+    return category
+
+
+def normalize_merchant_key(value):
+    """
+    Normalize a merchant name/key for matching saved mappings.
+
+    Removes UPI handles and punctuation while preserving
+    meaningful merchant words.
+    """
+
+    value = clean_text(value).upper()
+
+    # Remove UPI handles while retaining the merchant before @.
+    value = re.sub(r"@[\w.-]+", "", value)
+
+    value = re.sub(r"[^A-Z0-9& ]", " ", value)
+    value = re.sub(r"\s+", " ", value).strip()
+
+    return value
+
+
+def compact_text(value):
+    """
+    Remove spaces and punctuation for joined-merchant matching.
+
+    Example:
+        SWIGGY INSTAMART -> SWIGGYINSTAMART
+    """
+
+    return re.sub(r"[^A-Z0-9]", "", clean_text(value).upper())
+
+
 def clean_for_category(value):
+    """
+    Remove payment-system identifiers and bank references while
+    retaining the actual merchant name.
+
+    Examples:
+        UPI/DR/12345/BLINKIT@OKAXIS -> BLINKIT
+        UPI/DR/12345/ZOMATO/Payment -> ZOMATO
+    """
+
     text = clean_text(value).upper()
 
     if not text:
@@ -170,6 +272,8 @@ def clean_for_category(value):
         "TRANSFER",
         "REF",
         "NO",
+        "DR",
+        "CR",
         "PAYTM",
         "PHONEPE",
         "GPAY",
@@ -184,6 +288,13 @@ def clean_for_category(value):
         "INDB",
         "MERCHA",
         "OIDFY",
+        "KKBK",
+        "AIRP",
+        "NSPB",
+        "PUNB",
+        "UTIB",
+        "BARB",
+        "SBIN",
     }
 
     for part in parts:
@@ -192,12 +303,14 @@ def clean_for_category(value):
         if not part:
             continue
 
+        # Keep the merchant portion of a UPI handle.
         if "@" in part:
+            part = part.split("@", 1)[0].strip()
+
+        if not part or part in ignored:
             continue
 
-        if part in ignored:
-            continue
-
+        # Remove transaction/reference identifiers.
         if re.fullmatch(r"[A-Z]{2,}\d{4,}[A-Z0-9]*", part):
             continue
 
@@ -214,7 +327,8 @@ def clean_for_category(value):
         ):
             continue
 
-        if re.fullmatch(r"[A-Z][A-Z&'. ]*", part):
+        # Keep alphabetic merchant text and common merchant symbols.
+        if re.fullmatch(r"[A-Z][A-Z0-9&'. ]*", part):
             cleaned_parts.append(part)
 
     result = []
@@ -227,30 +341,204 @@ def clean_for_category(value):
 
 
 # =========================================================
-# CATEGORY MATCHING
+# CATEGORY KEYWORD MATCHING
 # =========================================================
 
 
 def keyword_matches(keyword, text):
-    keyword = keyword.upper().strip()
+    """
+    Match both normal and joined merchant names.
+
+    Normal:
+        ZOMATO PAYMENT -> ZOMATO
+
+    Joined:
+        ZOMATOPAYMENT123 -> ZOMATO
+        SWIGGYINSTAMARTPRI -> SWIGGYINSTAMART
+
+    Short keywords use word-boundary matching only to reduce
+    false positives (for example, OLA inside another word).
+    """
+
+    keyword = clean_text(keyword).upper()
+    text = clean_text(text).upper()
+
+    if not keyword or not text:
+        return False
+
+    # Normal word-boundary matching.
     pattern = r"(?<![A-Z0-9])" + re.escape(keyword) + r"(?![A-Z0-9])"
-    return bool(re.search(pattern, text))
+
+    if re.search(pattern, text):
+        return True
+
+    # Joined matching is only used for longer merchant names.
+    # This avoids false matches for short words such as OLA.
+    compact_keyword = compact_text(keyword)
+    compact_value = compact_text(text)
+
+    if len(compact_keyword) >= 4:
+        return compact_keyword in compact_value
+
+    return False
+
+
+# =========================================================
+# MERCHANT EXTRACTION
+# =========================================================
+
+
+def extract_merchant(cleaned_narration, original_narration=""):
+    """
+    Extract a stable merchant key from a cleaned narration.
+
+    Known merchants are detected first. For other merchants,
+    the first three meaningful words are used as the key.
+
+    This helps similar narrations share saved merchant mappings.
+    """
+
+    text = normalize_merchant_key(cleaned_narration)
+
+    if not text:
+        text = normalize_merchant_key(clean_for_category(original_narration))
+
+    if not text:
+        return "UNKNOWN"
+
+    # Specific joined merchant names must be checked first.
+    if keyword_matches("SWIGGYINSTAMART", text):
+        return "SWIGGYINSTAMART"
+
+    if keyword_matches("AMAZON PAY GROCERIES", text):
+        return "AMAZON PAY GROCERIES"
+
+    if keyword_matches("AMAZON FRESH", text):
+        return "AMAZON FRESH"
+
+    if keyword_matches("DELHI METRO RAIL", text):
+        return "DELHI METRO RAIL"
+
+    # Prefer known merchant names, longest match first.
+    known_merchants = sorted(
+        MERCHANT_OVERRIDES.keys(),
+        key=len,
+        reverse=True,
+    )
+
+    for merchant in known_merchants:
+        if keyword_matches(merchant, text):
+            return merchant
+
+    # Handle common aliases.
+    aliases = {
+        "TIRA BEAUTY": "TIRA",
+        "TIRABEAUTY": "TIRA",
+        "AMAZON OAY GROCERIES": "AMAZON PAY GROCERIES",
+        "AMAZON WEB SERVICES": "AWS",
+    }
+
+    for alias, canonical in aliases.items():
+        if keyword_matches(alias, text):
+            return canonical
+
+    # Remove generic payment words and bank identifiers.
+    ignored = {
+        "UPI",
+        "NEFT",
+        "IMPS",
+        "RTGS",
+        "PAYMENT",
+        "TRANSFER",
+        "REF",
+        "NO",
+        "DR",
+        "CR",
+        "PAYTM",
+        "PHONEPE",
+        "GPAY",
+        "GOOGLEPAY",
+        "BHIM",
+        "YESB",
+        "HDFC",
+        "ICICI",
+        "SBI",
+        "INDB",
+        "KKBK",
+        "AIRP",
+        "NSPB",
+        "PUNB",
+        "UTIB",
+        "BARB",
+        "SBIN",
+        "PAYU",
+        "RAZORPAY",
+    }
+
+    tokens = []
+
+    for token in text.split():
+        token = token.strip()
+
+        if not token or token in ignored:
+            continue
+
+        if token.isdigit():
+            continue
+
+        if re.fullmatch(r"[A-Z]{2,}\d+", token):
+            continue
+
+        tokens.append(token)
+
+    if not tokens:
+        return "UNKNOWN"
+
+    # Use up to three initial words for unknown merchants.
+    return " ".join(tokens[:3])
+
+
+# =========================================================
+# CATEGORY MATCHING
+# =========================================================
 
 
 def local_category(cleaned_narration):
-    text = clean_text(cleaned_narration).upper()
+    """
+    Apply local classification rules.
+
+    Priority:
+    1. Specific merchant exceptions.
+    2. Merchant overrides.
+    3. General category keywords.
+    4. Others.
+    """
+
+    text = normalize_merchant_key(cleaned_narration)
 
     if not text:
-        return "Unclassified"
+        return "Others"
 
-    if keyword_matches("DMRC", text):
+    # Swiggy Instamart must be checked before regular Swiggy.
+    if keyword_matches("SWIGGYINSTAMART", text):
+        return "Groceries"
+
+    # DMRC and Delhi Metro must always be Travel & Fuel.
+    if keyword_matches("DMRC", text) or keyword_matches("DELHI METRO RAIL", text):
         return "Travel & Fuel"
 
+    # AWS is a utility/cloud-service expense, not shopping.
     if any(
-        keyword_matches(k, text) for k in ["AWS", "AMAZON WEB SERVICES", "AMAZON CLOUD"]
+        keyword_matches(k, text)
+        for k in [
+            "AWS",
+            "AMAZON WEB SERVICES",
+            "AMAZON CLOUD",
+        ]
     ):
         return "Utilities"
 
+    # Amazon grocery purchases must be checked before Amazon.
     if any(
         keyword_matches(k, text)
         for k in [
@@ -261,16 +549,105 @@ def local_category(cleaned_narration):
     ):
         return "Groceries"
 
-    for merchant in sorted(MERCHANT_OVERRIDES, key=len, reverse=True):
+    # Merchant-specific rules.
+    for merchant in sorted(
+        MERCHANT_OVERRIDES,
+        key=len,
+        reverse=True,
+    ):
         if keyword_matches(merchant, text):
             return MERCHANT_OVERRIDES[merchant]
 
+    # General category rules.
     for category, keywords in RULES:
         for keyword in keywords:
             if keyword_matches(keyword, text):
                 return category
 
-    return "Unclassified"
+    return "Others"
+
+
+# =========================================================
+# SAVED MERCHANT MAPPING HELPERS
+# =========================================================
+
+
+def normalize_saved_categories(saved_categories):
+    """
+    Normalize saved merchant mappings.
+
+    Supports the existing dictionary format:
+        {
+            "DELHI METRO RAIL": "Travel & Fuel",
+            "ZOMATO": "Food & Dining"
+        }
+    """
+
+    normalized = {}
+
+    if not isinstance(saved_categories, dict):
+        return normalized
+
+    for key, value in saved_categories.items():
+        normalized_key = normalize_merchant_key(key)
+        normalized_value = normalize_category(value)
+
+        if normalized_key:
+            normalized[normalized_key] = normalized_value
+
+    return normalized
+
+
+def find_saved_category(merchant_key, cleaned_narration, saved_categories):
+    """
+    Find a manually saved category.
+
+    Matching order:
+    1. Exact canonical merchant key.
+    2. Exact cleaned narration key (legacy mappings).
+    3. Conservative merchant-key containment for longer keys.
+
+    The containment check is deliberately conservative to avoid
+    assigning one merchant's category to an unrelated merchant.
+    """
+
+    merchant_key = normalize_merchant_key(merchant_key)
+    cleaned_key = normalize_merchant_key(cleaned_narration)
+
+    if merchant_key and merchant_key in saved_categories:
+        return saved_categories[merchant_key]
+
+    if cleaned_key and cleaned_key in saved_categories:
+        return saved_categories[cleaned_key]
+
+    # Only use containment for sufficiently descriptive keys.
+    # For example, DELHI METRO RAIL can match
+    # DELHI METRO RAIL PAYMENT.
+    if merchant_key and len(merchant_key) >= 8:
+        compact_merchant = compact_text(merchant_key)
+        compact_narration = compact_text(cleaned_key)
+
+        matches = []
+
+        for saved_key, category in saved_categories.items():
+            compact_saved = compact_text(saved_key)
+
+            if len(compact_saved) < 8:
+                continue
+
+            if (
+                compact_saved in compact_narration
+                or compact_merchant in compact_saved
+                or compact_saved in compact_merchant
+            ):
+                matches.append((len(compact_saved), category))
+
+        if matches:
+            # Prefer the most specific/longest matching saved key.
+            matches.sort(key=lambda item: item[0], reverse=True)
+            return matches[0][1]
+
+    return None
 
 
 # =========================================================
@@ -370,6 +747,7 @@ def read_excel_statement(file_bytes, filename):
     df = raw.iloc[header_index + 1 :].copy()
     df.columns = headers
     df = df.dropna(how="all").reset_index(drop=True)
+
     df = df.loc[:, ~df.columns.astype(str).str.startswith("Unnamed_")]
 
     if df.empty:
@@ -430,13 +808,14 @@ def parse_pdf_money(value):
         return None
 
     number = float(number)
+
     return -abs(number) if negative else number
 
 
 def _group_pdf_words_into_lines(words, tolerance=3):
     """
-    Groups PDF words by their vertical position.
-    This keeps separate visual lines while preserving word positions.
+    Groups PDF words by vertical position while preserving
+    their horizontal positions.
     """
 
     if not words:
@@ -468,8 +847,7 @@ def _group_pdf_words_into_lines(words, tolerance=3):
 
 def _find_pdf_header_centers(line):
     """
-    Locates the horizontal centers of the PDF column headings.
-    Supports headings that are either one word or split into multiple words.
+    Locates the horizontal centers of PDF column headings.
     """
 
     aliases = {
@@ -527,7 +905,10 @@ def _find_pdf_header_centers(line):
             for start in range(len(words)):
                 combined = ""
 
-                for end in range(start, min(start + 3, len(words))):
+                for end in range(
+                    start,
+                    min(start + 3, len(words)),
+                ):
                     combined += normalized[end]
 
                     if combined == alias:
@@ -601,10 +982,6 @@ def _is_pdf_footer(text):
 
 
 def _is_pdf_reference(value):
-    """
-    Detects reference numbers in the cheque/reference column.
-    """
-
     digits = re.sub(r"\D", "", value or "")
     return len(digits) >= 10
 
@@ -613,10 +990,7 @@ def read_pdf_statement(file_bytes, pdf_password=None):
     """
     Extracts transactions from text-based PDFs using word coordinates.
 
-    Unlike extract_tables(), this method does not assume that each
-    transaction is represented by a separate PDF table row.
-
-    It supports:
+    Supports:
     - Multi-line narration
     - Separate debit and credit columns
     - Repeated pages
@@ -651,7 +1025,6 @@ def read_pdf_statement(file_bytes, pdf_password=None):
     previous_centers = None
 
     with pdf:
-
         for page in pdf.pages:
 
             words = page.extract_words(
@@ -665,11 +1038,6 @@ def read_pdf_statement(file_bytes, pdf_password=None):
                 continue
 
             lines = _group_pdf_words_into_lines(words)
-
-            # -------------------------------------------------
-            # Find the column headings on this page.
-            # Some bank statements repeat headings; others do not.
-            # -------------------------------------------------
 
             centers = None
             header_line_index = None
@@ -687,18 +1055,11 @@ def read_pdf_statement(file_bytes, pdf_password=None):
                 data_lines = lines[header_line_index + 1 :]
 
             elif previous_centers is not None:
-                # Reuse the previous page's column positions.
-                # This is needed when a transaction table continues
-                # onto a page without repeating its column headings.
                 centers = previous_centers
                 data_lines = lines
 
             else:
                 continue
-
-            # -------------------------------------------------
-            # Assign each visual line to the detected columns.
-            # -------------------------------------------------
 
             page_rows = []
 
@@ -725,7 +1086,6 @@ def read_pdf_statement(file_bytes, pdf_password=None):
                 credit_text = fields.get("credit", "")
 
                 parsed_date = parse_pdf_date(date_text)
-
                 parsed_value_date = parse_pdf_date(value_date_text)
 
                 has_reference = _is_pdf_reference(reference_text)
@@ -751,23 +1111,12 @@ def read_pdf_statement(file_bytes, pdf_password=None):
             if not page_rows:
                 continue
 
-            # -------------------------------------------------
-            # Handle narration carried over from the previous page.
-            #
-            # Some HDFC statements place the remaining narration
-            # at the beginning of the next page before the first
-            # dated transaction.
-            # -------------------------------------------------
-
             first_anchor_index = next(
                 (index for index, row in enumerate(page_rows) if row["anchor"]),
                 None,
             )
 
             if first_anchor_index is None:
-                # No new transaction has appeared on this page.
-                # If a transaction is pending, append narration
-                # lines that appear in the table's narration column.
                 if current is not None:
                     for row in page_rows:
                         narration = row["narration"]
@@ -779,9 +1128,6 @@ def read_pdf_statement(file_bytes, pdf_password=None):
 
                 continue
 
-            # Append only nearby pre-transaction narration lines.
-            # This avoids accidentally adding account-holder details
-            # from the top of the page to the previous transaction.
             if current is not None and first_anchor_index > 0:
                 first_anchor_top = page_rows[first_anchor_index]["top"]
 
@@ -798,15 +1144,10 @@ def read_pdf_statement(file_bytes, pdf_password=None):
                         current["narration"] + " " + row["narration"]
                     )
 
-            # -------------------------------------------------
-            # Process transaction rows and narration continuations.
-            # -------------------------------------------------
-
             for row in page_rows[first_anchor_index:]:
 
                 if row["anchor"] and row["date"] is not None:
 
-                    # Finish the preceding transaction.
                     if current is not None and current["narration"]:
                         transactions.append(current)
 
@@ -819,21 +1160,15 @@ def read_pdf_statement(file_bytes, pdf_password=None):
 
                 elif current is not None and row["narration"]:
 
-                    # Continuation of the current transaction's narration.
                     current["narration"] = clean_text(
                         current["narration"] + " " + row["narration"]
                     )
 
-                    # Amounts may occasionally be on a separate visual line.
                     if row["debit"] is not None:
                         current["debit"] = row["debit"]
 
                     if row["credit"] is not None:
                         current["credit"] = row["credit"]
-
-    # ---------------------------------------------------------
-    # Finish the last transaction after all pages are processed.
-    # ---------------------------------------------------------
 
     if current is not None and current["narration"]:
         transactions.append(current)
@@ -848,7 +1183,6 @@ def read_pdf_statement(file_bytes, pdf_password=None):
     rows = []
 
     for transaction in transactions:
-
         debit = transaction["debit"]
         credit = transaction["credit"]
 
@@ -983,7 +1317,7 @@ def parse_amounts(df):
 
 
 def broad_category(category):
-    c = str(category).strip().lower()
+    c = normalize_category(category).lower()
 
     if c == "health":
         return "Health"
@@ -1082,31 +1416,55 @@ def analyze_statement(
 
     month = months[0]
 
+    # Clean narration while retaining the original narration.
     work["cleaned_narration"] = work["narration"].map(clean_for_category)
 
-    saved_categories = saved_categories or {}
+    # -----------------------------------------------------
+    # Normalize saved merchant mappings.
+    # -----------------------------------------------------
 
-    saved_categories = {
-        re.sub(r"\s+", " ", str(key)).strip().upper(): str(value).strip()
-        for key, value in saved_categories.items()
-        if str(key).strip() and str(value).strip()
-    }
+    normalized_saved_categories = normalize_saved_categories(saved_categories)
 
-    work["merchant_key"] = work["cleaned_narration"].map(
-        lambda value: re.sub(
-            r"\s+",
-            " ",
-            str(value),
-        )
-        .strip()
-        .upper()
+    # -----------------------------------------------------
+    # Extract stable merchant keys.
+    # -----------------------------------------------------
+
+    work["merchant_key"] = work.apply(
+        lambda row: extract_merchant(
+            row["cleaned_narration"],
+            row["narration"],
+        ),
+        axis=1,
     )
 
+    # -----------------------------------------------------
+    # Category assignment.
+    #
+    # Priority:
+    # 1. Saved mapping for canonical merchant key.
+    # 2. Saved mapping for legacy full narration key.
+    # 3. Local merchant/category rules.
+    # 4. Others.
+    # -----------------------------------------------------
+
+    def classify_transaction(row):
+        merchant_key = normalize_merchant_key(row["merchant_key"])
+
+        legacy_key = normalize_merchant_key(row["cleaned_narration"])
+
+        saved_category = find_saved_category(
+            merchant_key,
+            legacy_key,
+            normalized_saved_categories,
+        )
+
+        if saved_category is not None:
+            return normalize_category(saved_category)
+
+        return normalize_category(local_category(row["cleaned_narration"]))
+
     work["category"] = work.apply(
-        lambda row: saved_categories.get(
-            row["merchant_key"],
-            local_category(row["cleaned_narration"]),
-        ),
+        classify_transaction,
         axis=1,
     )
 
@@ -1134,15 +1492,17 @@ def analyze_statement(
             2,
         )
 
-        highest_category = str(debit.loc[idx, "category"])
+        highest_category = normalize_category(debit.loc[idx, "category"])
 
         grouped = (
             debit.groupby("category")["debit_amount"].sum().sort_values(ascending=False)
         )
 
-        category_totals = {str(k): round(float(v), 2) for k, v in grouped.items()}
+        category_totals = {
+            normalize_category(k): round(float(v), 2) for k, v in grouped.items()
+        }
 
-        most_expensive_category = str(grouped.index[0])
+        most_expensive_category = normalize_category(grouped.index[0])
 
         most_expensive_amount = round(
             float(grouped.iloc[0]),
@@ -1176,7 +1536,7 @@ def analyze_statement(
                 "narration": row["narration"],
                 "cleaned_narration": row["cleaned_narration"],
                 "merchant_key": row["merchant_key"],
-                "category": row["category"],
+                "category": normalize_category(row["category"]),
                 "amount": round(float(row["amount"]), 2),
                 "payment_mode": row["payment_mode"],
             }

@@ -257,8 +257,7 @@ select {
     gap: 9px
 }
 
-.metric span,
-.broad-card span {
+.metric span {
     font-size: 13px;
     color: #7f8982
 }
@@ -301,26 +300,6 @@ select {
     display: block;
     background: linear-gradient(90deg, #f4a17e, #e7bb75);
     border-radius: 10px
-}
-
-.broad-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 12px
-}
-
-.broad-card {
-    background: #fff8f3;
-    border-radius: 16px;
-    padding: 17px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px
-}
-
-.broad-card strong {
-    font: 700 20px Manrope;
-    color: #667c68
 }
 
 .table-wrap {
@@ -452,14 +431,60 @@ tr:last-child td {
     gap: 10px
 }
 
-.history-list>div {
+.history-entry {
     display: flex;
     justify-content: space-between;
-    gap: 12px;
-    padding: 12px;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 16px;
     background: #fff9f4;
-    border-radius: 12px;
-    font-size: 13px
+    border: 1px solid #f4eae1;
+    border-radius: 14px;
+    font-size: 13px;
+}
+
+.history-details {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+
+.history-details strong {
+    color: #34413a;
+    font-size: 14px;
+}
+
+.history-details span {
+    color: #89938b;
+    font-size: 12px;
+}
+
+.delete-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    flex-shrink: 0;
+    border: 1px solid #f0d6d0;
+    border-radius: 20px;
+    padding: 8px 12px;
+    background: #fff7f5;
+    color: #bd685c;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .2s, border-color .2s;
+}
+
+.delete-button:hover:not(:disabled) {
+    background: #ffebe7;
+    border-color: #e9b9af;
+}
+
+.delete-button:disabled {
+    opacity: .5;
+    cursor: not-allowed;
 }
 
 .empty {
@@ -522,57 +547,6 @@ footer {
 .brand-mark {
     color: #d6a65c;
     font-size: 30px
-}
-
-@media(max-width:720px) {
-    .shell {
-        padding: 18px
-    }
-
-    .hero {
-        padding: 28px;
-        gap: 10px
-    }
-
-    .hero-art {
-        width: 120px;
-        height: 120px;
-        font-size: 11px
-    }
-
-    .hero-art svg {
-        width: 45px
-    }
-
-    .metric-grid,
-    .broad-grid {
-        grid-template-columns: 1fr 1fr
-    }
-
-    .category-row {
-        grid-template-columns: 100px 1fr 90px;
-        gap: 8px;
-        font-size: 12px
-    }
-
-    .compare-controls,
-    .save-row {
-        align-items: stretch;
-        flex-direction: column
-    }
-
-    .history-list>div {
-        flex-direction: column
-    }
-
-    .privacy {
-        display: none
-    }
-
-    .section-heading {
-        align-items: flex-start;
-        flex-direction: column
-    }
 }
 
 /* Transaction category editing */
@@ -664,16 +638,6 @@ footer {
     overflow-wrap: anywhere;
 }
 
-@media(max-width:720px) {
-    .verification-table {
-        min-width: 1050px;
-    }
-
-    .mapping-button {
-        font-size: 10px;
-    }
-}
-
 .analysis-action {
     display: flex;
     flex-direction: column;
@@ -719,4 +683,67 @@ footer {
     border: 1px solid #d8ded5;
     border-radius: 8px;
     font: inherit;
+}
+
+@media(max-width:720px) {
+    .shell {
+        padding: 18px
+    }
+
+    .hero {
+        padding: 28px;
+        gap: 10px
+    }
+
+    .hero-art {
+        width: 120px;
+        height: 120px;
+        font-size: 11px
+    }
+
+    .hero-art svg {
+        width: 45px
+    }
+
+    .metric-grid {
+        grid-template-columns: 1fr 1fr
+    }
+
+    .category-row {
+        grid-template-columns: 100px 1fr 90px;
+        gap: 8px;
+        font-size: 12px
+    }
+
+    .compare-controls,
+    .save-row {
+        align-items: stretch;
+        flex-direction: column
+    }
+
+    .history-entry {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .delete-button {
+        align-self: flex-start;
+    }
+
+    .privacy {
+        display: none
+    }
+
+    .section-heading {
+        align-items: flex-start;
+        flex-direction: column
+    }
+
+    .verification-table {
+        min-width: 1050px;
+    }
+
+    .mapping-button {
+        font-size: 10px;
+    }
 }

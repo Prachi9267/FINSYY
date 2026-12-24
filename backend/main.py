@@ -16,17 +16,15 @@ from database import (
     compare_months,
     get_merchant_categories,
     save_merchant_category,
+    delete_month,
 )
 
 load_dotenv()
 
-# Diagnostic logging for upload and analysis requests.
-# The file hash identifies the exact uploaded file without logging
-# private transaction narrations or financial details.
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("finsyy")
 
-app = FastAPI(title="FINSYY API", version="1.3.0")
+app = FastAPI(title="FINSYY API", version="1.4.0")
 
 frontend_origin = os.getenv("FRONTEND_ORIGIN", "*")
 
@@ -34,7 +32,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[x.strip() for x in frontend_origin.split(",") if x.strip()],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type", "X-App-Password"],
 )
 
@@ -86,18 +84,11 @@ async def analyze(
     content = await file.read()
 
     if not content:
-        raise HTTPException(
-            status_code=400,
-            detail="The uploaded file is empty.",
-        )
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
     if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(
-            status_code=413,
-            detail="File exceeds the 10 MB limit.",
-        )
+        raise HTTPException(status_code=413, detail="File exceeds the 10 MB limit.")
 
-    # Identify the exact file received by the backend.
     file_hash = hashlib.sha256(content).hexdigest()
 
     logger.info(
@@ -117,14 +108,12 @@ async def analyze(
             pdf_password=pdf_password,
         )
 
-        transactions = result.get("transactions") or []
-
         logger.info(
             "FINSYY RESULT | filename=%s | sha256=%s | month=%s | transactions=%s",
             original_filename,
             file_hash,
             result.get("month"),
-            len(transactions),
+            len(result.get("transactions") or []),
         )
 
         return result
@@ -151,10 +140,7 @@ async def analyze(
                 detail=message.replace("PDF_PASSWORD_INVALID:", "", 1).strip(),
             )
 
-        raise HTTPException(
-            status_code=422,
-            detail=message,
-        )
+        raise HTTPException(status_code=422, detail=message)
 
     except Exception:
         logger.exception(
@@ -201,15 +187,9 @@ def create_or_update_merchant_category(
         )
 
     try:
-        return save_merchant_category(
-            merchant_key,
-            display_name,
-            category,
-        )
-
+        return save_merchant_category(merchant_key, display_name, category)
     except Exception:
         logger.exception("FINSYY MERCHANT CATEGORY SAVE ERROR")
-
         raise HTTPException(
             status_code=500,
             detail="Could not save merchant category.",
@@ -234,12 +214,41 @@ def monthly_detail(
     result = get_month(month)
 
     if result is None:
-        raise HTTPException(
-            status_code=404,
-            detail="No saved summary for this month.",
-        )
+        raise HTTPException(status_code=404, detail="No saved summary for this month.")
 
     return result
+
+
+@app.delete("/month/{month}")
+def delete_month_endpoint(
+    month: str,
+    x_app_password: Optional[str] = Header(default=None),
+):
+    require_password(x_app_password)
+
+    try:
+        deleted = delete_month(month)
+
+        if not deleted:
+            raise HTTPException(
+                status_code=404,
+                detail="No saved summary exists for this month.",
+            )
+
+        return {
+            "deleted": True,
+            "month": month,
+            "message": "Monthly summary deleted. Merchant mappings were preserved.",
+        }
+
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("FINSYY MONTHLY SUMMARY DELETE ERROR")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not delete this monthly summary.",
+        )
 
 
 @app.post("/save-month")
@@ -260,10 +269,7 @@ def save_month_endpoint(
     }
 
     if not required.issubset(payload):
-        raise HTTPException(
-            status_code=400,
-            detail="Monthly summary is incomplete.",
-        )
+        raise HTTPException(status_code=400, detail="Monthly summary is incomplete.")
 
     try:
         return save_month(
@@ -272,14 +278,10 @@ def save_month_endpoint(
         )
 
     except ValueError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=str(exc),
-        )
+        raise HTTPException(status_code=409, detail=str(exc))
 
     except Exception:
         logger.exception("FINSYY MONTHLY SUMMARY SAVE ERROR")
-
         raise HTTPException(
             status_code=500,
             detail="Could not save this monthly summary.",

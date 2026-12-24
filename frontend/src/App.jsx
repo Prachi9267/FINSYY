@@ -9,7 +9,8 @@ import {
   RefreshCw,
   FileCheck2,
   Save,
-  CheckCircle2
+  CheckCircle2,
+  Trash2
 } from 'lucide-react'
 import {
   BarChart,
@@ -30,7 +31,6 @@ const money = n =>
   })}`
 
 const DEFAULT_CATEGORIES = [
-  'Unclassified',
   'Food & Dining',
   'Groceries',
   'Online Shopping',
@@ -43,8 +43,26 @@ const DEFAULT_CATEGORIES = [
   'Entertainment',
   'Personal Care',
   'Transfers',
-  'Other'
+  'Others'
 ]
+
+// Normalize old category names so older analysis results
+// do not reintroduce Unclassified or Other.
+const normalizeCategory = category => {
+  const value = String(category || '').trim()
+
+  if (!value) return 'Others'
+
+  if (
+    ['unclassified', 'other', 'others'].includes(
+      value.toLowerCase()
+    )
+  ) {
+    return 'Others'
+  }
+
+  return value
+}
 
 const getMerchantKey = transaction =>
   transaction.merchant_key ||
@@ -71,13 +89,19 @@ const getBroadCategory = category => {
 const recalculateAnalysis = data => {
   if (!data) return data
 
-  const transactions = data.transactions || []
-  const debits = transactions.filter(t => Number(t.amount) < 0)
+  const transactions = (data.transactions || []).map(transaction => ({
+    ...transaction,
+    category: normalizeCategory(transaction.category)
+  }))
+
+  const debits = transactions.filter(
+    transaction => Number(transaction.amount) < 0
+  )
 
   const categoryTotals = {}
 
   debits.forEach(transaction => {
-    const category = transaction.category || 'Unclassified'
+    const category = normalizeCategory(transaction.category)
 
     categoryTotals[category] =
       (categoryTotals[category] || 0) +
@@ -103,7 +127,7 @@ const recalculateAnalysis = data => {
       return amount > highest.amount
         ? {
           amount,
-          category: transaction.category || 'Unclassified'
+          category: normalizeCategory(transaction.category)
         }
         : highest
     },
@@ -116,6 +140,7 @@ const recalculateAnalysis = data => {
 
   return {
     ...data,
+    transactions,
     category_totals: categoryTotals,
     broad_category_totals: broadCategoryTotals,
     highest_transaction: highestTransaction.amount,
@@ -141,7 +166,9 @@ export default function App() {
   const [month1, setMonth1] = useState('')
   const [month2, setMonth2] = useState('')
   const [comparison, setComparison] = useState(null)
+
   const [busy, setBusy] = useState(false)
+  const [deletingMonth, setDeletingMonth] = useState('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
@@ -163,7 +190,6 @@ export default function App() {
   })
 
   const clearCurrentAnalysis = () => {
-    // Invalidate any analysis request that is still running.
     analysisRequestId.current += 1
 
     setAnalysis(null)
@@ -188,15 +214,20 @@ export default function App() {
 
   const loadHistory = async () => {
     const { data } = await api.get('/monthly-history')
+
     setHistory(data)
 
     if (data.length) {
       setMonth1(data[data.length - 1].month)
+
       setMonth2(
         data.length > 1
           ? data[data.length - 2].month
           : data[data.length - 1].month
       )
+    } else {
+      setMonth1('')
+      setMonth2('')
     }
   }
 
@@ -217,6 +248,7 @@ export default function App() {
 
     try {
       await api.get('/monthly-history')
+
       sessionStorage.setItem('finsyy_password', password)
       setAuthenticated(true)
 
@@ -228,7 +260,6 @@ export default function App() {
   }
 
   const analyze = async () => {
-    // Capture the selected file at the start of this request.
     const selectedFile = file
 
     if (!selectedFile) {
@@ -236,7 +267,6 @@ export default function App() {
       return
     }
 
-    // A unique ID identifies this particular analysis request.
     const requestId = ++analysisRequestId.current
     const selectedPdfPassword = pdfPassword
 
@@ -268,8 +298,6 @@ export default function App() {
 
       const { data } = await api.post('/analyze', body)
 
-      // Ignore this response if the user has selected another file
-      // or started a newer analysis while this request was running.
       if (requestId !== analysisRequestId.current) {
         console.log('Ignoring outdated FINSYY response:', requestId)
         return
@@ -288,7 +316,6 @@ export default function App() {
         `Analysis complete for ${data.month}. Review and edit transaction categories before saving.`
       )
     } catch (e) {
-      // Do not show errors from an outdated request.
       if (requestId !== analysisRequestId.current) {
         return
       }
@@ -302,8 +329,6 @@ export default function App() {
 
       setError(detail)
     } finally {
-      // Only the latest request is allowed to change the busy state
-      // or clear the temporary PDF password.
       if (requestId === analysisRequestId.current) {
         setPdfPassword('')
         setBusy(false)
@@ -331,12 +356,14 @@ export default function App() {
   }
 
   const updateCategory = (index, category) => {
-    updateTransaction(index, { category })
+    updateTransaction(index, {
+      category: normalizeCategory(category)
+    })
   }
 
   const saveMerchantCategory = async transaction => {
     const merchantKey = getMerchantKey(transaction).trim()
-    const category = String(transaction.category || '').trim()
+    const category = normalizeCategory(transaction.category)
 
     const displayName = String(
       transaction.display_name ||
@@ -350,8 +377,10 @@ export default function App() {
       return
     }
 
-    if (!category || category === 'Unclassified') {
-      setError('Please assign a category before saving this merchant.')
+    if (category === 'Others') {
+      setError(
+        'Others is the default category and cannot be saved as a merchant mapping.'
+      )
       return
     }
 
@@ -438,6 +467,42 @@ export default function App() {
     }
   }
 
+  // Delete only the selected month's aggregate summary.
+  // This endpoint must delete from monthly_summary only;
+  // merchant_categories must remain untouched.
+  const deleteSavedMonth = async month => {
+    if (!month) return
+
+    const confirmed = window.confirm(
+      `Delete the saved monthly summary for ${month}?\n\nThis will permanently delete its saved aggregate data. Your saved merchant-category mappings will not be deleted.`
+    )
+
+    if (!confirmed) return
+
+    setDeletingMonth(month)
+    setError('')
+    setMessage('')
+
+    try {
+      await api.delete(`/month/${encodeURIComponent(month)}`)
+
+      setComparison(null)
+
+      await loadHistory()
+
+      setMessage(
+        `The saved summary for ${month} was deleted. Your merchant-category mappings are unchanged.`
+      )
+    } catch (e) {
+      setError(
+        e.response?.data?.detail ||
+        `Could not delete the saved summary for ${month}.`
+      )
+    } finally {
+      setDeletingMonth('')
+    }
+  }
+
   const compare = async () => {
     if (!month1 || !month2) return
 
@@ -462,7 +527,7 @@ export default function App() {
   const categoryOptions = useMemo(() => {
     const existingCategories = Object.keys(
       analysis?.category_totals || {}
-    )
+    ).map(normalizeCategory)
 
     return [...new Set([
       ...DEFAULT_CATEGORIES,
@@ -598,13 +663,9 @@ export default function App() {
                   const input = e.target
                   const selectedFile = input.files?.[0] || null
 
-                  // Reset the native input so the same file can be
-                  // selected again later and still trigger onChange.
                   input.value = ''
 
-                  // Invalidate any older request and clear old results.
                   clearCurrentAnalysis()
-
                   setFile(selectedFile)
 
                   if (selectedFile) {
@@ -737,33 +798,6 @@ export default function App() {
                 <div className="section-heading">
                   <div>
                     <span className="step">03</span>
-                    <h2>Broad category summary</h2>
-                  </div>
-
-                  <span className="muted">Monthly roll-up</span>
-                </div>
-
-                <div className="broad-grid">
-                  {['Health', 'Expenses', 'Utilities', 'Investments'].map(
-                    category => (
-                      <div className="broad-card" key={category}>
-                        <span>{category}</span>
-
-                        <strong>
-                          {money(
-                            analysis.broad_category_totals?.[category] || 0
-                          )}
-                        </strong>
-                      </div>
-                    )
-                  )}
-                </div>
-              </div>
-
-              <div className="panel">
-                <div className="section-heading">
-                  <div>
-                    <span className="step">04</span>
                     <h2>Transaction verification</h2>
                   </div>
 
@@ -775,8 +809,8 @@ export default function App() {
                 <p className="helper">
                   Edit the payee name or category for any transaction.
                   Use "Save for future" to remember the category for the
-                  same merchant narration in later uploads. These
-                  transaction details are not stored in monthly history.
+                  same merchant in later uploads. These transaction
+                  details are not stored in monthly history.
                 </p>
 
                 <div className="table-wrap">
@@ -802,6 +836,10 @@ export default function App() {
 
                         const isCustom = Boolean(customModes[index])
                         const isSaved = savedKeys.includes(merchantKey)
+
+                        const category = normalizeCategory(
+                          transaction.category
+                        )
 
                         return (
                           <tr key={`${merchantKey}-${index}`}>
@@ -837,7 +875,7 @@ export default function App() {
                                   value={
                                     isCustom
                                       ? '__custom__'
-                                      : transaction.category || 'Unclassified'
+                                      : category
                                   }
                                   onChange={e => {
                                     const value = e.target.value
@@ -864,12 +902,12 @@ export default function App() {
                                     }
                                   }}
                                 >
-                                  {categoryOptions.map(category => (
+                                  {categoryOptions.map(categoryOption => (
                                     <option
-                                      key={category}
-                                      value={category}
+                                      key={categoryOption}
+                                      value={categoryOption}
                                     >
-                                      {category}
+                                      {categoryOption}
                                     </option>
                                   ))}
 
@@ -892,7 +930,7 @@ export default function App() {
 
                                       updateCategory(
                                         index,
-                                        value.trim() || 'Unclassified'
+                                        value.trim() || 'Others'
                                       )
                                     }}
                                     placeholder="Type category name"
@@ -923,8 +961,7 @@ export default function App() {
                                 }
                                 disabled={
                                   savingMerchant === merchantKey ||
-                                  !transaction.category ||
-                                  transaction.category === 'Unclassified' ||
+                                  category === 'Others' ||
                                   !displayName.trim()
                                 }
                               >
@@ -953,7 +990,7 @@ export default function App() {
 
               <div className="panel analysis-action">
                 <div>
-                  <h2>05. Finalize your analysis</h2>
+                  <h2>04. Finalize your analysis</h2>
 
                   <p className="helper">
                     Generate your final monthly analysis using all your
@@ -1039,10 +1076,15 @@ export default function App() {
 
                   <select
                     value={month1}
-                    onChange={e => setMonth1(e.target.value)}
+                    onChange={e => {
+                      setMonth1(e.target.value)
+                      setComparison(null)
+                    }}
                   >
                     {history.map(h => (
-                      <option key={h.month}>{h.month}</option>
+                      <option key={h.month} value={h.month}>
+                        {h.month}
+                      </option>
                     ))}
                   </select>
                 </label>
@@ -1052,15 +1094,24 @@ export default function App() {
 
                   <select
                     value={month2}
-                    onChange={e => setMonth2(e.target.value)}
+                    onChange={e => {
+                      setMonth2(e.target.value)
+                      setComparison(null)
+                    }}
                   >
                     {history.map(h => (
-                      <option key={h.month}>{h.month}</option>
+                      <option key={h.month} value={h.month}>
+                        {h.month}
+                      </option>
                     ))}
                   </select>
                 </label>
 
-                <button className="primary" onClick={compare}>
+                <button
+                  className="primary"
+                  onClick={compare}
+                  disabled={!month1 || !month2}
+                >
                   Compare months
                 </button>
               </div>
@@ -1127,7 +1178,7 @@ export default function App() {
                       <tbody>
                         {chartData.map(row => (
                           <tr key={row.category}>
-                            <td>{row.category}</td>
+                            <td>{normalizeCategory(row.category)}</td>
                             <td>{money(row.month1_amount)}</td>
                             <td>{money(row.month2_amount)}</td>
 
@@ -1150,7 +1201,11 @@ export default function App() {
             <div className="section-heading">
               <h2>Saved monthly summaries</h2>
 
-              <button className="subtle" onClick={loadHistory}>
+              <button
+                className="subtle"
+                onClick={loadHistory}
+                disabled={Boolean(deletingMonth)}
+              >
                 <RefreshCw size={15} /> Refresh
               </button>
             </div>
@@ -1158,17 +1213,37 @@ export default function App() {
             {history.length ? (
               <div className="history-list">
                 {history.map(h => (
-                  <div key={h.month}>
-                    <strong>{h.month}</strong>
+                  <div className="history-entry" key={h.month}>
+                    <div className="history-details">
+                      <strong>{h.month}</strong>
 
-                    <span>
-                      Highest: {money(h.highest_transaction)} ·{' '}
-                      {h.highest_category}
-                    </span>
+                      <span>
+                        Highest: {money(h.highest_transaction)} ·{' '}
+                        {normalizeCategory(h.highest_category)}
+                      </span>
 
-                    <span>
-                      Largest category: {h.most_expensive_category}
-                    </span>
+                      <span>
+                        Largest category:{' '}
+                        {normalizeCategory(h.most_expensive_category)}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="delete-button"
+                      onClick={() => deleteSavedMonth(h.month)}
+                      disabled={Boolean(deletingMonth)}
+                      title={`Delete ${h.month} summary`}
+                    >
+                      {deletingMonth === h.month ? (
+                        'Deleting…'
+                      ) : (
+                        <>
+                          <Trash2 size={15} />
+                          Delete
+                        </>
+                      )}
+                    </button>
                   </div>
                 ))}
               </div>
