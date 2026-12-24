@@ -163,6 +163,7 @@ MERCHANT_OVERRIDES = {
     "NYKAA": "Online Shopping",
     "ZUDIO": "Online Shopping",
     "AMAZON": "Online Shopping",
+    "HENNESANDM": "Online Shopping",
 }
 
 

@@ -747,3 +747,140 @@ footer {
         font-size: 10px;
     }
 }
+
+/* Temporary custom classification rules */
+
+.rules-panel .helper {
+    line-height: 1.6;
+}
+
+.rule-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin: 16px 0;
+}
+
+.rule-controls label {
+    display: flex;
+    flex: 1;
+    min-width: 180px;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #68736d;
+}
+
+.rule-condition {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 14px;
+    margin: 10px 0;
+    border: 1px solid #f1e4d9;
+    border-radius: 14px;
+    background: #fff9f4;
+}
+
+.rule-condition select,
+.rule-condition input,
+.rule-controls select {
+    min-width: 130px;
+    padding: 10px 12px;
+    border: 1px solid #e9e2db;
+    border-radius: 10px;
+    background: #fff;
+    color: #34413a;
+    font: inherit;
+    font-size: 13px;
+}
+
+.rule-condition input {
+    flex: 1;
+}
+
+.rule-condition select:focus,
+.rule-condition input:focus,
+.rule-controls select:focus {
+    outline: none;
+    border-color: #f2a17e;
+    box-shadow: 0 0 0 3px #f28c6518;
+}
+
+.rule-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.rule-actions .primary,
+.rule-preview .primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.rule-actions .subtle:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+}
+
+.rule-preview {
+    margin-top: 22px;
+    padding: 18px;
+    border: 1px solid #e8e4d9;
+    border-radius: 16px;
+    background: #fffdf9;
+}
+
+.rule-preview h3 {
+    margin: 0 0 8px;
+    font: 700 17px Manrope, sans-serif;
+}
+
+.rule-preview .table-wrap {
+    max-height: 420px;
+    overflow: auto;
+}
+
+.rule-preview .rule-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0;
+    font-size: 13px;
+}
+
+.rule-preview input[type="checkbox"] {
+    width: 17px;
+    height: 17px;
+    cursor: pointer;
+    accent-color: #e9825d;
+}
+
+@media (max-width: 720px) {
+
+    .rule-controls,
+    .rule-condition {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .rule-condition input,
+    .rule-condition select,
+    .rule-controls select {
+        width: 100%;
+    }
+
+    .rule-preview {
+        padding: 12px;
+    }
+
+    .rule-actions {
+        align-items: stretch;
+        flex-direction: column;
+    }
+}
