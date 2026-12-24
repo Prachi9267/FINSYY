@@ -4,7 +4,9 @@ uvicorn[standard]
 pandas
 openpyxl
 xlrd
+pdfplumber
 python-multipart
 python-dotenv
 psycopg[binary]
+
 
