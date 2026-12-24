@@ -1,7 +1,9 @@
 import os
+import hashlib
+import logging
 from typing import Optional
 
-from fastapi import FastAPI, UploadFile, File, Header, HTTPException
+from fastapi import FastAPI, UploadFile, File, Header, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 
@@ -17,9 +19,17 @@ from database import (
 )
 
 load_dotenv()
-app = FastAPI(title="FINSYY API", version="1.1.0")
+
+# Diagnostic logging for upload and analysis requests.
+# The file hash identifies the exact uploaded file without logging
+# private transaction narrations or financial details.
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("finsyy")
+
+app = FastAPI(title="FINSYY API", version="1.3.0")
 
 frontend_origin = os.getenv("FRONTEND_ORIGIN", "*")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[x.strip() for x in frontend_origin.split(",") if x.strip()],
@@ -32,17 +42,23 @@ app.add_middleware(
 @app.on_event("startup")
 def startup():
     init_db()
+    logger.info("FINSYY API started.")
 
 
 def require_password(x_app_password: Optional[str]):
     expected = os.getenv("FINSYY_APP_PASSWORD")
+
     if not expected:
         raise HTTPException(
             status_code=503,
             detail="FINSYY_APP_PASSWORD is not configured.",
         )
+
     if x_app_password != expected:
-        raise HTTPException(status_code=401, detail="Incorrect app password.")
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect app password.",
+        )
 
 
 @app.get("/health")
@@ -53,31 +69,103 @@ def health():
 @app.post("/analyze")
 async def analyze(
     file: UploadFile = File(...),
+    pdf_password: Optional[str] = Form(default=None),
     x_app_password: Optional[str] = Header(default=None),
 ):
     require_password(x_app_password)
-    filename = (file.filename or "").lower()
 
-    if not filename.endswith((".xlsx", ".xls")):
+    original_filename = file.filename or "uploaded_statement"
+    filename = original_filename.lower()
+
+    if not filename.endswith((".xlsx", ".xls", ".pdf")):
         raise HTTPException(
             status_code=400,
-            detail="Please upload an XLS or XLSX file.",
+            detail="Please upload an XLS, XLSX, or PDF file.",
         )
 
     content = await file.read()
+
+    if not content:
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded file is empty.",
+        )
+
     if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="File exceeds the 10 MB limit.")
+        raise HTTPException(
+            status_code=413,
+            detail="File exceeds the 10 MB limit.",
+        )
+
+    # Identify the exact file received by the backend.
+    file_hash = hashlib.sha256(content).hexdigest()
+
+    logger.info(
+        "FINSYY UPLOAD | filename=%s | size=%s bytes | sha256=%s",
+        original_filename,
+        len(content),
+        file_hash,
+    )
 
     try:
-        # Load saved merchant rules before analysing this month's statement.
         saved_categories = get_merchant_categories()
-        return analyze_statement(content, filename, saved_categories)
+
+        result = analyze_statement(
+            content,
+            filename,
+            saved_categories,
+            pdf_password=pdf_password,
+        )
+
+        transactions = result.get("transactions") or []
+
+        logger.info(
+            "FINSYY RESULT | filename=%s | sha256=%s | month=%s | transactions=%s",
+            original_filename,
+            file_hash,
+            result.get("month"),
+            len(transactions),
+        )
+
+        return result
+
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    except Exception as exc:
+        message = str(exc)
+
+        logger.warning(
+            "FINSYY VALIDATION ERROR | filename=%s | sha256=%s | error=%s",
+            original_filename,
+            file_hash,
+            message,
+        )
+
+        if message.startswith("PDF_PASSWORD_REQUIRED:"):
+            raise HTTPException(
+                status_code=422,
+                detail=message.replace("PDF_PASSWORD_REQUIRED:", "", 1).strip(),
+            )
+
+        if message.startswith("PDF_PASSWORD_INVALID:"):
+            raise HTTPException(
+                status_code=422,
+                detail=message.replace("PDF_PASSWORD_INVALID:", "", 1).strip(),
+            )
+
+        raise HTTPException(
+            status_code=422,
+            detail=message,
+        )
+
+    except Exception:
+        logger.exception(
+            "FINSYY ANALYSIS ERROR | filename=%s | sha256=%s",
+            original_filename,
+            file_hash,
+        )
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not analyse statement: {exc}",
+            detail="Could not analyse the statement. Please check the file and try again.",
         )
 
 
@@ -113,16 +201,25 @@ def create_or_update_merchant_category(
         )
 
     try:
-        return save_merchant_category(merchant_key, display_name, category)
-    except Exception as exc:
+        return save_merchant_category(
+            merchant_key,
+            display_name,
+            category,
+        )
+
+    except Exception:
+        logger.exception("FINSYY MERCHANT CATEGORY SAVE ERROR")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not save merchant category: {exc}",
+            detail="Could not save merchant category.",
         )
 
 
 @app.get("/monthly-history")
-def monthly_history(x_app_password: Optional[str] = Header(default=None)):
+def monthly_history(
+    x_app_password: Optional[str] = Header(default=None),
+):
     require_password(x_app_password)
     return get_history()
 
@@ -133,12 +230,15 @@ def monthly_detail(
     x_app_password: Optional[str] = Header(default=None),
 ):
     require_password(x_app_password)
+
     result = get_month(month)
+
     if result is None:
         raise HTTPException(
             status_code=404,
             detail="No saved summary for this month.",
         )
+
     return result
 
 
@@ -148,6 +248,7 @@ def save_month_endpoint(
     x_app_password: Optional[str] = Header(default=None),
 ):
     require_password(x_app_password)
+
     required = {
         "month",
         "highest_transaction",
@@ -165,9 +266,24 @@ def save_month_endpoint(
         )
 
     try:
-        return save_month(payload, overwrite=bool(payload.get("overwrite", False)))
+        return save_month(
+            payload,
+            overwrite=bool(payload.get("overwrite", False)),
+        )
+
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        )
+
+    except Exception:
+        logger.exception("FINSYY MONTHLY SUMMARY SAVE ERROR")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save this monthly summary.",
+        )
 
 
 @app.get("/compare")

@@ -1,6 +1,5 @@
 
-
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import {
   Upload,
@@ -59,7 +58,6 @@ const getDisplayName = transaction =>
   transaction.narration ||
   'Unknown merchant'
 
-// Mirrors the current backend's broad-category logic.
 const getBroadCategory = category => {
   const value = String(category || '').trim().toLowerCase()
 
@@ -70,7 +68,6 @@ const getBroadCategory = category => {
   return 'Expenses'
 }
 
-// Recalculate totals whenever a transaction category is edited.
 const recalculateAnalysis = data => {
   if (!data) return data
 
@@ -81,6 +78,7 @@ const recalculateAnalysis = data => {
 
   debits.forEach(transaction => {
     const category = transaction.category || 'Unclassified'
+
     categoryTotals[category] =
       (categoryTotals[category] || 0) +
       Math.abs(Number(transaction.amount))
@@ -131,8 +129,12 @@ export default function App() {
   const [password, setPassword] = useState(
     sessionStorage.getItem('finsyy_password') || ''
   )
+
   const [authenticated, setAuthenticated] = useState(false)
   const [file, setFile] = useState(null)
+  const [pdfPassword, setPdfPassword] = useState('')
+  const [needsPdfPassword, setNeedsPdfPassword] = useState(false)
+
   const [analysis, setAnalysis] = useState(null)
   const [history, setHistory] = useState([])
   const [tab, setTab] = useState('analysis')
@@ -143,20 +145,46 @@ export default function App() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
-  // Per-transaction editing state.
   const [displayNames, setDisplayNames] = useState({})
   const [customModes, setCustomModes] = useState({})
   const [customCategories, setCustomCategories] = useState({})
   const [savedKeys, setSavedKeys] = useState([])
   const [savingMerchant, setSavingMerchant] = useState('')
 
-  // Tracks whether the final updated analysis has been generated.
   const [analysisGenerated, setAnalysisGenerated] = useState(false)
+
+  // Every new upload or analysis gets a new ID.
+  // An older request cannot overwrite a newer upload's results.
+  const analysisRequestId = useRef(0)
 
   const api = axios.create({
     baseURL: API,
     headers: { 'X-App-Password': password }
   })
+
+  const clearCurrentAnalysis = () => {
+    // Invalidate any analysis request that is still running.
+    analysisRequestId.current += 1
+
+    setAnalysis(null)
+    setAnalysisGenerated(false)
+
+    setDisplayNames({})
+    setCustomModes({})
+    setCustomCategories({})
+
+    setPdfPassword('')
+    setNeedsPdfPassword(false)
+
+    setMessage('')
+    setError('')
+    setBusy(false)
+  }
+
+  const clearUploadedStatement = () => {
+    clearCurrentAnalysis()
+    setFile(null)
+  }
 
   const loadHistory = async () => {
     const { data } = await api.get('/monthly-history')
@@ -175,6 +203,7 @@ export default function App() {
   const loadMerchantCategories = async () => {
     try {
       const { data } = await api.get('/merchant-categories')
+
       setSavedKeys(
         (data.mappings || []).map(mapping => mapping.merchant_key)
       )
@@ -199,7 +228,17 @@ export default function App() {
   }
 
   const analyze = async () => {
-    if (!file) return
+    // Capture the selected file at the start of this request.
+    const selectedFile = file
+
+    if (!selectedFile) {
+      setError('Please select a statement before continuing.')
+      return
+    }
+
+    // A unique ID identifies this particular analysis request.
+    const requestId = ++analysisRequestId.current
+    const selectedPdfPassword = pdfPassword
 
     setBusy(true)
     setError('')
@@ -210,21 +249,65 @@ export default function App() {
     setCustomCategories({})
     setAnalysisGenerated(false)
 
+    const isPdf = selectedFile.name.toLowerCase().endsWith('.pdf')
+
     try {
       const body = new FormData()
-      body.append('file', file)
+      body.append('file', selectedFile)
+
+      if (isPdf && selectedPdfPassword) {
+        body.append('pdf_password', selectedPdfPassword)
+      }
+
+      console.log('FINSYY ANALYSIS REQUEST:', {
+        requestId,
+        filename: selectedFile.name,
+        size: selectedFile.size,
+        lastModified: selectedFile.lastModified
+      })
 
       const { data } = await api.post('/analyze', body)
 
+      // Ignore this response if the user has selected another file
+      // or started a newer analysis while this request was running.
+      if (requestId !== analysisRequestId.current) {
+        console.log('Ignoring outdated FINSYY response:', requestId)
+        return
+      }
+
+      console.log('FINSYY ANALYSIS RESPONSE:', {
+        requestId,
+        month: data.month,
+        transactionCount: data.transactions?.length || 0
+      })
+
       setAnalysis(recalculateAnalysis(data))
+      setNeedsPdfPassword(false)
 
       setMessage(
         `Analysis complete for ${data.month}. Review and edit transaction categories before saving.`
       )
     } catch (e) {
-      setError(e.response?.data?.detail || 'Could not analyse this file.')
+      // Do not show errors from an outdated request.
+      if (requestId !== analysisRequestId.current) {
+        return
+      }
+
+      const detail =
+        e.response?.data?.detail || 'Could not analyse this file.'
+
+      if (isPdf && detail.toLowerCase().includes('password')) {
+        setNeedsPdfPassword(true)
+      }
+
+      setError(detail)
     } finally {
-      setBusy(false)
+      // Only the latest request is allowed to change the busy state
+      // or clear the temporary PDF password.
+      if (requestId === analysisRequestId.current) {
+        setPdfPassword('')
+        setBusy(false)
+      }
     }
   }
 
@@ -254,6 +337,7 @@ export default function App() {
   const saveMerchantCategory = async transaction => {
     const merchantKey = getMerchantKey(transaction).trim()
     const category = String(transaction.category || '').trim()
+
     const displayName = String(
       transaction.display_name ||
       transaction.cleaned_narration ||
@@ -345,7 +429,9 @@ export default function App() {
           setMessage('Existing monthly summary was left unchanged.')
         }
       } else {
-        setError(e.response?.data?.detail || 'Could not save this month.')
+        setError(
+          e.response?.data?.detail || 'Could not save this month.'
+        )
       }
     } finally {
       setBusy(false)
@@ -362,7 +448,9 @@ export default function App() {
 
       setComparison(data)
     } catch (e) {
-      setError(e.response?.data?.detail || 'Could not compare these months.')
+      setError(
+        e.response?.data?.detail || 'Could not compare these months.'
+      )
     }
   }
 
@@ -388,6 +476,7 @@ export default function App() {
         <section className="login-card">
           <div className="brand-mark">✦</div>
           <h1>FINSYY</h1>
+
           <p className="tagline">
             Analyze and Improve Your Relationship with Money.
           </p>
@@ -397,6 +486,7 @@ export default function App() {
           </h2>
 
           <label>App password</label>
+
           <input
             type="password"
             value={password}
@@ -456,11 +546,13 @@ export default function App() {
           <div className="hero">
             <div>
               <span className="eyebrow">YOUR FINANCES, UNDERSTOOD</span>
+
               <h1>
                 Upload your
                 <br />
                 <em>bank statement.</em>
               </h1>
+
               <p>
                 Review every category. Understand where your money went.
               </p>
@@ -482,23 +574,77 @@ export default function App() {
                 <span className="step">01</span>
                 <h2>Choose your statement</h2>
               </div>
-              <span className="muted">Excel · XLS / XLSX · Max 10 MB</span>
+
+              <span className="muted">
+                Excel · XLS / XLSX · PDF · Max 10 MB
+              </span>
             </div>
 
             <label className="dropzone">
               <Upload size={28} />
-              <strong>{file ? file.name : 'Choose an Excel file'}</strong>
+
+              <strong>
+                {file
+                  ? file.name
+                  : 'Choose an Excel or PDF file'}
+              </strong>
+
               <span>One month's statement at a time</span>
+
               <input
                 type="file"
-                accept=".xls,.xlsx"
+                accept=".xls,.xlsx,.pdf"
                 onChange={e => {
-                  setFile(e.target.files?.[0] || null)
-                  setAnalysis(null)
-                  setAnalysisGenerated(false)
+                  const input = e.target
+                  const selectedFile = input.files?.[0] || null
+
+                  // Reset the native input so the same file can be
+                  // selected again later and still trigger onChange.
+                  input.value = ''
+
+                  // Invalidate any older request and clear old results.
+                  clearCurrentAnalysis()
+
+                  setFile(selectedFile)
+
+                  if (selectedFile) {
+                    console.log('FINSYY NEW FILE SELECTED:', {
+                      name: selectedFile.name,
+                      size: selectedFile.size,
+                      lastModified: selectedFile.lastModified
+                    })
+                  }
                 }}
               />
             </label>
+
+            {file && (
+              <button
+                type="button"
+                className="subtle"
+                onClick={clearUploadedStatement}
+              >
+                Clear uploaded statement
+              </button>
+            )}
+
+            {needsPdfPassword && (
+              <div className="pdf-password-field">
+                <label htmlFor="pdf-password">
+                  <LockKeyhole size={16} />
+                  This PDF is password-protected. Enter its password.
+                </label>
+
+                <input
+                  id="pdf-password"
+                  type="password"
+                  value={pdfPassword}
+                  onChange={e => setPdfPassword(e.target.value)}
+                  placeholder="Enter PDF password"
+                  autoComplete="off"
+                />
+              </div>
+            )}
 
             <button
               className="primary"
@@ -513,22 +659,28 @@ export default function App() {
             <>
               <div className="section-title">
                 <span className="eyebrow">MONTHLY SNAPSHOT</span>
+
                 <h2>
                   Executive financial summary <span>✦</span>
                 </h2>
+
                 <p>{analysis.month}</p>
               </div>
 
               <div className="metric-grid">
                 <article className="metric">
                   <span>Highest individual transaction</span>
-                  <strong>{money(analysis.highest_transaction)}</strong>
+                  <strong>
+                    {money(analysis.highest_transaction)}
+                  </strong>
                   <small>{analysis.highest_category}</small>
                 </article>
 
                 <article className="metric">
                   <span>Most expensive category</span>
-                  <strong>{analysis.most_expensive_category}</strong>
+                  <strong>
+                    {analysis.most_expensive_category}
+                  </strong>
                   <small>
                     {money(analysis.most_expensive_category_amount)} spent
                   </small>
@@ -541,7 +693,10 @@ export default function App() {
                     <span className="step">02</span>
                     <h2>All spending categories</h2>
                   </div>
-                  <span className="muted">Debits only · Updates as you edit</span>
+
+                  <span className="muted">
+                    Debits only · Updates as you edit
+                  </span>
                 </div>
 
                 {Object.keys(analysis.category_totals || {}).length ? (
@@ -550,6 +705,7 @@ export default function App() {
                       ([name, amount]) => (
                         <div className="category-row" key={name}>
                           <span>{name}</span>
+
                           <div className="bar-track">
                             <i
                               style={{
@@ -566,6 +722,7 @@ export default function App() {
                               }}
                             />
                           </div>
+
                           <strong>{money(amount)}</strong>
                         </div>
                       )
@@ -582,6 +739,7 @@ export default function App() {
                     <span className="step">03</span>
                     <h2>Broad category summary</h2>
                   </div>
+
                   <span className="muted">Monthly roll-up</span>
                 </div>
 
@@ -590,6 +748,7 @@ export default function App() {
                     category => (
                       <div className="broad-card" key={category}>
                         <span>{category}</span>
+
                         <strong>
                           {money(
                             analysis.broad_category_totals?.[category] || 0
@@ -607,16 +766,17 @@ export default function App() {
                     <span className="step">04</span>
                     <h2>Transaction verification</h2>
                   </div>
+
                   <span className="muted">
                     {analysis.transactions.length} rows for review
                   </span>
                 </div>
 
                 <p className="helper">
-                  Edit the payee name or category for any transaction. Use
-                  "Save for future" to remember the category for the same
-                  merchant narration in later uploads. These transaction
-                  details are not stored in monthly history.
+                  Edit the payee name or category for any transaction.
+                  Use "Save for future" to remember the category for the
+                  same merchant narration in later uploads. These
+                  transaction details are not stored in monthly history.
                 </p>
 
                 <div className="table-wrap">
@@ -635,6 +795,7 @@ export default function App() {
                     <tbody>
                       {analysis.transactions.map((transaction, index) => {
                         const merchantKey = getMerchantKey(transaction)
+
                         const displayName =
                           displayNames[index] ??
                           getDisplayName(transaction)
@@ -686,25 +847,32 @@ export default function App() {
                                         ...previous,
                                         [index]: true
                                       }))
+
                                       setCustomCategories(previous => ({
                                         ...previous,
                                         [index]: ''
                                       }))
+
                                       setAnalysisGenerated(false)
                                     } else {
                                       setCustomModes(previous => ({
                                         ...previous,
                                         [index]: false
                                       }))
+
                                       updateCategory(index, value)
                                     }
                                   }}
                                 >
                                   {categoryOptions.map(category => (
-                                    <option key={category} value={category}>
+                                    <option
+                                      key={category}
+                                      value={category}
+                                    >
                                       {category}
                                     </option>
                                   ))}
+
                                   <option value="__custom__">
                                     + Add custom category
                                   </option>
@@ -735,7 +903,9 @@ export default function App() {
 
                             <td
                               className={
-                                transaction.amount < 0 ? 'debit' : 'credit'
+                                transaction.amount < 0
+                                  ? 'debit'
+                                  : 'credit'
                               }
                             >
                               {money(Math.abs(transaction.amount))}
@@ -744,8 +914,7 @@ export default function App() {
 
                             <td>
                               <button
-                                className={`mapping-button ${isSaved ? 'mapping-saved' : ''
-                                  }`}
+                                className={`mapping-button ${isSaved ? 'mapping-saved' : ''}`}
                                 onClick={() =>
                                   saveMerchantCategory({
                                     ...transaction,
@@ -782,10 +951,10 @@ export default function App() {
                 </div>
               </div>
 
-              {/* NEW: Generate final analysis after category review */}
               <div className="panel analysis-action">
                 <div>
                   <h2>05. Finalize your analysis</h2>
+
                   <p className="helper">
                     Generate your final monthly analysis using all your
                     updated transaction classifications before saving.
@@ -798,10 +967,13 @@ export default function App() {
                     setAnalysis(previous =>
                       recalculateAnalysis(previous)
                     )
+
                     setAnalysisGenerated(true)
+
                     setMessage(
                       'Updated analysis generated successfully. You can now save your monthly data.'
                     )
+
                     setError('')
                   }}
                   disabled={busy}
@@ -821,9 +993,10 @@ export default function App() {
               <div className="save-row">
                 <div>
                   <strong>Reviewed your classifications?</strong>
+
                   <p>
-                    Save only monthly aggregates. Transaction narrations are
-                    excluded.
+                    Save only monthly aggregates. Transaction narrations
+                    are excluded.
                   </p>
                 </div>
 
@@ -845,7 +1018,9 @@ export default function App() {
         <section>
           <div className="section-title">
             <span className="eyebrow">LOOK BACK, MOVE FORWARD</span>
+
             <h1>Monthly comparison</h1>
+
             <p>
               Compare spending category by category across saved months.
             </p>
@@ -861,6 +1036,7 @@ export default function App() {
               <div className="panel compare-controls">
                 <label>
                   First month
+
                   <select
                     value={month1}
                     onChange={e => setMonth1(e.target.value)}
@@ -873,6 +1049,7 @@ export default function App() {
 
                 <label>
                   Second month
+
                   <select
                     value={month2}
                     onChange={e => setMonth2(e.target.value)}
@@ -906,21 +1083,27 @@ export default function App() {
                         strokeDasharray="3 3"
                         vertical={false}
                       />
+
                       <XAxis
                         dataKey="category"
                         angle={-30}
                         textAnchor="end"
                         interval={0}
                       />
+
                       <YAxis />
+
                       <Tooltip formatter={v => money(v)} />
+
                       <Legend />
+
                       <Bar
                         dataKey="month1_amount"
                         name={month1}
                         fill="#ff9a76"
                         radius={[7, 7, 0, 0]}
                       />
+
                       <Bar
                         dataKey="month2_amount"
                         name={month2}
@@ -947,8 +1130,11 @@ export default function App() {
                             <td>{row.category}</td>
                             <td>{money(row.month1_amount)}</td>
                             <td>{money(row.month2_amount)}</td>
+
                             <td>
-                              {money(row.month2_amount - row.month1_amount)}
+                              {money(
+                                row.month2_amount - row.month1_amount
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -963,6 +1149,7 @@ export default function App() {
           <div className="panel">
             <div className="section-heading">
               <h2>Saved monthly summaries</h2>
+
               <button className="subtle" onClick={loadHistory}>
                 <RefreshCw size={15} /> Refresh
               </button>
@@ -973,10 +1160,12 @@ export default function App() {
                 {history.map(h => (
                   <div key={h.month}>
                     <strong>{h.month}</strong>
+
                     <span>
                       Highest: {money(h.highest_transaction)} ·{' '}
                       {h.highest_category}
                     </span>
+
                     <span>
                       Largest category: {h.most_expensive_category}
                     </span>
@@ -992,9 +1181,9 @@ export default function App() {
 
       <footer>
         <LockKeyhole size={14} />
-        FINSYY stores monthly aggregates and saved merchant-category mappings.
-        Uploaded statements and transaction-level details are not stored in
-        monthly history.
+        FINSYY stores monthly aggregates and saved merchant-category
+        mappings. Uploaded statements and transaction-level details
+        are not stored in monthly history.
       </footer>
     </div>
   )
